@@ -275,7 +275,10 @@ const T = I18N[detectLanguage()]
     function looksLikeRFB(o) {
         return o && typeof o === 'object'
             && typeof o.sendKey === 'function'
-            && ('_rfbConnectionState' in o || '_sock' in o || '_fbName' in o)
+            // The capture hook and cache can still point to the previous session.
+            && ('_rfbConnectionState' in o
+                ? o._rfbConnectionState === 'connected'
+                : '_sock' in o || '_fbName' in o)
     }
 
     // Try to locate the live RFB instance. Standard noVNC keeps it module-scoped
@@ -342,13 +345,18 @@ const T = I18N[detectLanguage()]
         }
     }
 
+    // noVNC can create or replace its canvas after the paste UI is ready.
+    function findNoVNCCanvas() {
+        return document.querySelector('#noVNC_container canvas, #noVNC_screen canvas, canvas#noVNC_canvas')
+    }
+
     // Send a string to noVNC
     window.sendString = function(text, callbacks) {
         callbacks = callbacks || {}
 
         // Prefer Plan A (direct RFB API); fall back to synthetic KeyboardEvents
         const rfb = findRFB()
-        const el = document.getElementById("canvas-id")
+        const el = rfb ? null : findNoVNCCanvas()
 
         if (rfb) {
             console.log('[PVE Paste Input] Plan A: using noVNC RFB.sendKey() directly')
@@ -1028,8 +1036,10 @@ const T = I18N[detectLanguage()]
         }
 
         // Return focus to the canvas (fail silently)
-        function focusCanvas(canvas) {
+        function focusCanvas() {
             setTimeout(() => {
+                const canvas = findNoVNCCanvas()
+                if (!canvas) return
                 try {
                     canvas.focus()
                     canvas.click() // Simulate a click to make sure it's focused
@@ -1043,9 +1053,8 @@ const T = I18N[detectLanguage()]
         function sendTextToVNC() {
             const text = $('#paste-textarea').val()
 
-            // Check the canvas exists beforehand
-            const canvas = document.getElementById("canvas-id")
-            if (!canvas) {
+            // Only the KeyboardEvent fallback requires a canvas.
+            if (!findNoVNCCanvas() && !findRFB()) {
                 alert(T.alertNoCanvasSend)
                 return
             }
@@ -1060,14 +1069,20 @@ const T = I18N[detectLanguage()]
                     onComplete: () => {
                         hideProgressPanel()
                         showToast(T.progressCompleteText)
-                        focusCanvas(canvas)
+                        focusCanvas()
                     },
                     onCancelled: () => {
                         hideProgressPanel()
                         showToast(T.progressCancelledText)
-                        focusCanvas(canvas)
+                        focusCanvas()
                     }
                 })
+                // The console may have disappeared during the dialog close delay.
+                if (!currentSendController) {
+                    hideProgressPanel()
+                    $('#paste-textarea').val(text).trigger('input')
+                    showDialog()
+                }
             }, CONFIG.DELAY.DIALOG_CLOSE)
         }
 
@@ -1234,8 +1249,6 @@ const T = I18N[detectLanguage()]
     $(document).ready(function() {
         setTimeout(()=>{
             console.log("[PVE Paste Input] Starting up noVNC Copy/Paste with UI (for Proxmox)")
-
-            $("canvas").attr("id", "canvas-id")
 
             // Create the dialog and the button
             const { showDialog } = createPasteDialog()
